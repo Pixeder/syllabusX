@@ -1,3 +1,5 @@
+<<<<<<< HEAD
+
 # SyllabusX
 
 Document processing pipeline with inspection, rendering, preprocessing, and benchmarking modules.
@@ -41,4 +43,9 @@ uv sync --dev
 
 ## License
 
-MIT
+# MIT
+
+# syllabusX
+
+> > > > > > > 7fa8004432781c55b6fda09fbf0f92a782426b7e
+> > > > > > > update readme.md
