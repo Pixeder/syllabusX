@@ -5,34 +5,34 @@ results can be serialized, compared, and reused across modules and classes
 without coupling callers to the PDF library.
 """
 
-from typing import List, Optional
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ImageInfo(BaseModel):
     """Describes a single embedded image on a PDF page."""
 
     index: int = Field(..., description="Zero-based index of the image on the page.")
-    bbox: List[float] = Field(
+    bbox: list[float] = Field(
         default_factory=list,
         description="Image bounding box in PDF points [x0, y0, x1, y1].",
     )
-    width_px: Optional[int] = Field(
+    width_px: int | None = Field(
         None, description="Image width in pixels, if available."
     )
-    height_px: Optional[int] = Field(
+    height_px: int | None = Field(
         None, description="Image height in pixels, if available."
     )
-    dpi_x: Optional[float] = Field(
+    dpi_x: float | None = Field(
         None, description="Horizontal DPI computed from pixel size vs. point size."
     )
-    dpi_y: Optional[float] = Field(
+    dpi_y: float | None = Field(
         None, description="Vertical DPI computed from pixel size vs. point size."
     )
-    colorspace: Optional[str] = Field(
+    colorspace: str | None = Field(
         None, description="Image colorspace name, if available."
     )
-    bits_per_component: Optional[int] = Field(
+    bits_per_component: int | None = Field(
         None, description="Bits per component, if available."
     )
 
@@ -41,7 +41,7 @@ class PageInfo(BaseModel):
     """Describes a single PDF page."""
 
     page_number: int = Field(..., description="One-based page number.")
-    size_points: List[float] = Field(
+    size_points: list[float] = Field(
         default_factory=list,
         description="Page size in PDF points [width, height].",
     )
@@ -60,13 +60,17 @@ class PageInfo(BaseModel):
     image_count: int = Field(
         0, description="Number of embedded images on the page."
     )
-    images: List[ImageInfo] = Field(
+    images: list[ImageInfo] = Field(
         default_factory=list, description="Details of each embedded image."
     )
-    max_dpi: Optional[float] = Field(
+    errors: list[str] = Field(
+        default_factory=list,
+        description="Errors encountered while inspecting this page.",
+    )
+    max_dpi: float | None = Field(
         None, description="Maximum DPI among images on this page."
     )
-    avg_dpi: Optional[float] = Field(
+    avg_dpi: float | None = Field(
         None, description="Average DPI among images on this page."
     )
 
@@ -84,7 +88,7 @@ class PdfInspectionResult(BaseModel):
     is_encrypted: bool = Field(
         False, description="Whether the PDF is encrypted/password-protected."
     )
-    encryption_details: Optional[str] = Field(
+    encryption_details: str | None = Field(
         None, description="Human-readable encryption description, if any."
     )
     page_count: int = Field(0, description="Total number of pages.")
@@ -92,7 +96,7 @@ class PdfInspectionResult(BaseModel):
         default_factory=dict,
         description="Document metadata (title, author, producer, dates, etc.).",
     )
-    pages: List[PageInfo] = Field(
+    pages: list[PageInfo] = Field(
         default_factory=list, description="Per-page inspection details."
     )
     has_any_native_text: bool = Field(
@@ -101,21 +105,22 @@ class PdfInspectionResult(BaseModel):
     has_any_images: bool = Field(
         False, description="Whether any page contains embedded images."
     )
-    overall_max_dpi: Optional[float] = Field(
+    overall_max_dpi: float | None = Field(
         None, description="Maximum DPI observed across all pages."
     )
-    overall_avg_dpi: Optional[float] = Field(
+    overall_avg_dpi: float | None = Field(
         None, description="Average DPI observed across all pages with images."
     )
-    errors: List[str] = Field(
-        default_factory=list, description="Non-fatal errors encountered during inspection."
+    errors: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal errors encountered during inspection.",
     )
-    warnings: List[str] = Field(
-        default_factory=list, description="Warnings encountered during inspection."
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Warnings encountered during inspection.",
     )
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     def summary(self) -> str:
         """Return a short human-readable summary of the inspection."""

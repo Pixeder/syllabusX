@@ -6,7 +6,7 @@ Public API:
     PdfInspectionResult - structured result of an inspection.
 """
 
-from .models import PdfInspectionResult, PageInfo, ImageInfo
+from .models import ImageInfo, PageInfo, PdfInspectionResult
 from .pdf_inspector import PdfInspector
 
 __all__ = [

@@ -9,12 +9,11 @@ Run these from WSL (where uv and pypdfium2 are installed):
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
-from document_processing.inspection import PdfInspector, PdfInspectionResult
+from document_processing.inspection import PdfInspectionResult, PdfInspector
 
 SAMPLE_PDF = Path(__file__).parent / "sample.pdf"
 

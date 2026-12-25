@@ -33,8 +33,8 @@ Example::
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
 from pathlib import Path
+from typing import Any
 
 from .models import ImageInfo, PageInfo, PdfInspectionResult
 
@@ -59,7 +59,8 @@ class PdfInspector:
     def __init__(self, pdf_path: str | Path, lazy: bool = True) -> None:
         if pdfium is None:  # pragma: no cover
             raise ImportError(
-                "pypdfium2 is required for PdfInspector. Install it with: uv add pypdfium2"
+                "pypdfium2 is required for PdfInspector. Install it with: "
+                "uv add pypdfium2"
             )
 
         self._pdf_path = str(pdf_path)
@@ -73,7 +74,7 @@ class PdfInspector:
     # ------------------------------------------------------------------ #
     # Context manager / lifecycle
     # ------------------------------------------------------------------ #
-    def __enter__(self) -> "PdfInspector":
+    def __enter__(self) -> PdfInspector:
         self.open()
         return self
 
@@ -128,7 +129,7 @@ class PdfInspector:
     # ------------------------------------------------------------------ #
     # Metadata
     # ------------------------------------------------------------------ #
-    def get_metadata(self) -> Dict[str, Any]:
+    def get_metadata(self) -> dict[str, Any]:
         """Return document metadata as a dict."""
         try:
             doc = self.doc
@@ -184,7 +185,7 @@ class PdfInspector:
             page_info.has_native_text = False
 
         # Embedded images + DPI.
-        images: List[ImageInfo] = []
+        images: list[ImageInfo] = []
         try:
             page_images = page.get_images() if hasattr(page, "get_images") else []
             for idx, img in enumerate(page_images):
@@ -250,7 +251,7 @@ class PdfInspector:
         result.metadata = self.get_metadata()
 
         # Per-page details.
-        all_dpi: List[float] = []
+        all_dpi: list[float] = []
         for i in range(result.page_count):
             try:
                 page_info = self.inspect_page(i)
@@ -274,7 +275,7 @@ class PdfInspector:
     # ------------------------------------------------------------------ #
     @staticmethod
     def _build_image_info(
-        index: int, img: Any, page_size: List[float]
+        index: int, img: Any, page_size: list[float]
     ) -> ImageInfo:
         """Build an :class:`ImageInfo` from a pypdfium2 image object."""
         info = ImageInfo(index=index)
@@ -285,7 +286,9 @@ class PdfInspector:
         except Exception:
             info.width_px = None
         try:
-            info.height_px = int(getattr(img, "get_height", lambda: None)() or 0) or None
+            info.height_px = (
+                int(getattr(img, "get_height", lambda: None)() or 0) or None
+            )
         except Exception:
             info.height_px = None
 
@@ -303,7 +306,9 @@ class PdfInspector:
         except Exception:
             info.colorspace = ""
         try:
-            info.bits_per_component = int(getattr(img, "bits_per_component", 0) or 0) or None
+            info.bits_per_component = (
+                int(getattr(img, "bits_per_component", 0) or 0) or None
+            )
         except Exception:
             info.bits_per_component = None
 

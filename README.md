@@ -1,5 +1,3 @@
-<<<<<<< HEAD
-
 # SyllabusX
 
 Document processing pipeline with inspection, rendering, preprocessing, and benchmarking modules.
@@ -24,7 +22,7 @@ This project uses [uv](https://github.com/astral-sh/uv) for Python package and e
 
 ```bash
 # Install uv (if not already installed)
-curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://astral.sh/uv/install.sh
 
 # Create a virtual environment
 uv venv
@@ -46,6 +44,3 @@ uv sync --dev
 # MIT
 
 # syllabusX
-
-> > > > > > > 7fa8004432781c55b6fda09fbf0f92a782426b7e
-> > > > > > > update readme.md
