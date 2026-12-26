@@ -141,5 +141,5 @@ cython_debug/
 
 # OS
 .DS_Store
-Thumbs.dbtests/sample.pdf
-/test/sample.pdf
+Thumbs.db
+/tests/sample.pdf
