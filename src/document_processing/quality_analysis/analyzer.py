@@ -54,8 +54,8 @@ class ImageQualityAnalyzer:
         Invalid or empty input produces a ``failed`` result rather than
         raising, so callers can continue processing other pages.
 
-        All four Q1–Q3 metrics appear in ``metric_statuses``: enabled metrics
-        are ``"computed"``/``"failed"``/``"unavailable"``, disabled ones are
+        All Q1–Q5 metrics appear in ``metric_statuses``: enabled metrics are
+        ``"computed"``/``"failed"``/``"unavailable"``, disabled ones are
         ``"skipped"``. Resolution is always ``"computed"`` (it is just image
         dimensions).
         """
@@ -63,6 +63,7 @@ class ImageQualityAnalyzer:
         errors: list[str] = []
         warnings: list[str] = []
         metric_timings: dict[str, float] = {}
+        quality_flags: list[str] = []
 
         # Default statuses: everything skipped until computed.
         metric_statuses = {
@@ -70,11 +71,15 @@ class ImageQualityAnalyzer:
             "blur": "skipped",
             "contrast": "skipped",
             "brightness": "skipped",
+            "foreground": "skipped",
+            "illumination": "skipped",
+            "blank": "skipped",
         }
 
         # ------------------------------------------------------------------
         # 1. Validate input and record original dimensions.
         # ------------------------------------------------------------------
+        prep_start = time.perf_counter()
         prep_errors: list[str] = []
         analysis: np.ndarray | None = None
         original_width = 0
@@ -101,6 +106,7 @@ class ImageQualityAnalyzer:
                 prep_errors.append(str(exc))
 
         errors.extend(prep_errors)
+        metric_timings["preparation"] = (time.perf_counter() - prep_start) * 1000.0
 
         # Analysis dimensions (zero when preparation failed).
         analysis_width = 0
@@ -146,7 +152,7 @@ class ImageQualityAnalyzer:
             metric_timings["histogram"] = (time.perf_counter() - hist_start) * 1000.0
 
         # ------------------------------------------------------------------
-        # 4. Run enabled metrics.
+        # 4. Run enabled Q1–Q3 metrics.
         # ------------------------------------------------------------------
         blur_score: float | None = None
         contrast_score: float | None = None
@@ -157,19 +163,61 @@ class ImageQualityAnalyzer:
         if "blur" in self.config.enabled_metrics:
             status, blur_score = self._run_blur(analysis, metric_timings, errors)
             metric_statuses["blur"] = status
+            self._add_blur_flags(blur_score, quality_flags)
         if "contrast" in self.config.enabled_metrics:
             status, contrast_score, intensity_std = self._run_contrast(
                 hist, hist_total, self.config, metric_timings, errors
             )
             metric_statuses["contrast"] = status
+            self._add_contrast_flags(contrast_score, quality_flags)
         if "brightness" in self.config.enabled_metrics:
             status, mean_brightness, median_brightness = self._run_brightness(
                 hist, hist_total, metric_timings, errors
             )
             metric_statuses["brightness"] = status
+            self._add_brightness_flags(mean_brightness, quality_flags)
 
         # ------------------------------------------------------------------
-        # 5. Assemble result.
+        # 5. Run Q4 foreground density (if enabled).
+        # ------------------------------------------------------------------
+        foreground_ratio: float | None = None
+        foreground_threshold: int | None = None
+        if self.config.foreground_enabled:
+            status, foreground_ratio, foreground_threshold = self._run_foreground(
+                analysis, self.config, metric_timings, errors, warnings
+            )
+            metric_statuses["foreground"] = status
+
+        # ------------------------------------------------------------------
+        # 6. Run Q5 regional illumination (if enabled).
+        # ------------------------------------------------------------------
+        illumination_score: float | None = None
+        if self.config.illumination_enabled:
+            status, illumination_score = self._run_illumination(
+                analysis, self.config, metric_timings, errors
+            )
+            metric_statuses["illumination"] = status
+            self._add_illumination_flags(illumination_score, quality_flags)
+
+        # ------------------------------------------------------------------
+        # 7. Run Q4 blank-page status (if enabled and prerequisites exist).
+        # ------------------------------------------------------------------
+        blank_status: str | None = None
+        if self.config.blank_assessment_enabled:
+            blank_status = self._evaluate_blank_status(
+                foreground_ratio=foreground_ratio,
+                contrast_score=contrast_score,
+                intensity_std=intensity_std,
+                blur_score=blur_score,
+                illumination_score=illumination_score,
+                config=self.config,
+            )
+            metric_statuses["blank"] = (
+                "computed" if blank_status is not None else "unavailable"
+            )
+
+        # ------------------------------------------------------------------
+        # 8. Assemble result.
         # ------------------------------------------------------------------
         total_duration_ms = (time.perf_counter() - total_start) * 1000.0
         status = self._overall_status(metric_statuses, prep_errors)
@@ -189,6 +237,11 @@ class ImageQualityAnalyzer:
             intensity_std=intensity_std,
             mean_brightness=mean_brightness,
             median_brightness=median_brightness,
+            foreground_ratio=foreground_ratio,
+            foreground_threshold=foreground_threshold,
+            blank_status=blank_status,
+            illumination_score=illumination_score,
+            quality_flags=quality_flags,
             metric_statuses=metric_statuses,
             analysis_duration_ms=total_duration_ms,
             metric_timings_ms=metric_timings,
@@ -348,6 +401,153 @@ class ImageQualityAnalyzer:
             return "failed", None, None
         finally:
             metric_timings["brightness"] = (time.perf_counter() - start) * 1000.0
+
+    @staticmethod
+    def _run_foreground(
+        analysis: np.ndarray,
+        config: QualityConfig,
+        metric_timings: dict[str, float],
+        errors: list[str],
+        warnings: list[str],
+    ) -> tuple[str, float | None, int | None]:
+        """Run Q4 foreground-density estimation.
+
+        Returns ``(status, foreground_ratio, threshold_used)``.
+        """
+        start = time.perf_counter()
+        try:
+            ratio, threshold = QualityMetrics.otsu_foreground_ratio(
+                analysis,
+                threshold=config.foreground_threshold,
+                polarity=config.foreground_polarity,
+            )
+            if ratio is None:
+                return "unavailable", None, None
+            if threshold is not None:
+                warnings.append(
+                    f"foreground Otsu threshold={threshold}"
+                )
+            return "computed", ratio, threshold
+        except (TypeError, ValueError) as exc:
+            errors.append(f"foreground: {exc}")
+            return "failed", None, None
+        finally:
+            metric_timings["foreground"] = (time.perf_counter() - start) * 1000.0
+
+    @staticmethod
+    def _run_illumination(
+        analysis: np.ndarray,
+        config: QualityConfig,
+        metric_timings: dict[str, float],
+        errors: list[str],
+    ) -> tuple[str, float | None]:
+        """Run Q5 regional illumination estimation.
+
+        Returns ``(status, illumination_score)``.
+        """
+        start = time.perf_counter()
+        try:
+            score = QualityMetrics.illumination_score(
+                analysis,
+                grid_rows=config.illumination_grid_rows,
+                grid_cols=config.illumination_grid_cols,
+                background_percentile=config.illumination_background_percentile,
+            )
+            if score is None:
+                return "unavailable", None
+            return "computed", score
+        except (TypeError, ValueError) as exc:
+            errors.append(f"illumination: {exc}")
+            return "failed", None
+        finally:
+            metric_timings["illumination"] = (time.perf_counter() - start) * 1000.0
+
+    # ------------------------------------------------------------------ #
+    # Q4: Blank-page status
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _evaluate_blank_status(
+        *,
+        foreground_ratio: float | None,
+        contrast_score: float | None,
+        intensity_std: float | None,
+        blur_score: float | None,
+        illumination_score: float | None,
+        config: QualityConfig,
+    ) -> str | None:
+        """Evaluate conservative blank-page tri-state.
+
+        Returns ``"likely_blank"``, ``"likely_non_blank"``, ``"uncertain"``,
+        or ``None`` when required prerequisites are unavailable.
+
+        The rule is conservative: ``likely_blank`` requires ALL key signals
+        to be weak (avoiding false blanks on sparse handwriting). Any strong
+        content signal yields ``"likely_non_blank"``. Conflicting or
+        insufficient evidence yields ``"uncertain"``.
+        """
+        # Required prerequisites: foreground, contrast, intensity std.
+        if foreground_ratio is None or contrast_score is None or intensity_std is None:
+            return None
+
+        # --- likely_non_blank: any strong content signal -----------------
+        has_content = (
+            foreground_ratio >= config.blank_content_foreground_min
+            or contrast_score >= config.blank_content_contrast_min
+            or intensity_std > config.blank_intensity_std_max * 2.0
+            or (blur_score is not None
+                and blur_score > config.blank_blur_max * 2.0)
+        )
+        if has_content:
+            return "likely_non_blank"
+
+        # --- likely_blank: ALL key signals weak --------------------------
+        all_weak = (
+            foreground_ratio <= config.blank_foreground_ratio_max
+            and contrast_score <= config.blank_contrast_max
+            and intensity_std <= config.blank_intensity_std_max
+            and (blur_score is None or blur_score <= config.blank_blur_max)
+            and (illumination_score is None
+                 or illumination_score <= config.blank_illumination_max)
+        )
+        if all_weak:
+            return "likely_blank"
+
+        # --- uncertain: conflicting or insufficient evidence ------------
+        return "uncertain"
+
+    # ------------------------------------------------------------------ #
+    # Quality flags (observations supported by calibrated rules)
+    # ------------------------------------------------------------------ #
+    @classmethod
+    def _add_blur_flags(
+        cls, blur_score: float | None, quality_flags: list[str]
+    ) -> None:
+        if blur_score is not None and blur_score < 5.0:
+            quality_flags.append("potential_blur")
+
+    @classmethod
+    def _add_contrast_flags(
+        cls, contrast_score: float | None, quality_flags: list[str]
+    ) -> None:
+        if contrast_score is not None and contrast_score < 0.05:
+            quality_flags.append("low_contrast")
+
+    @classmethod
+    def _add_brightness_flags(
+        cls, mean_brightness: float | None, quality_flags: list[str]
+    ) -> None:
+        if mean_brightness is not None:
+            if mean_brightness < 0.1:
+                quality_flags.append("dark_background")
+            elif mean_brightness > 0.95:
+                quality_flags.append("overexposed")
+
+    @classmethod
+    def _add_illumination_flags(
+        cls, illumination_score: float | None, quality_flags: list[str]
+    ) -> None:
+        if illumination_score is not None and illumination_score > 0.15:
+            quality_flags.append("uneven_illumination")
 
     @staticmethod
     def _overall_status(

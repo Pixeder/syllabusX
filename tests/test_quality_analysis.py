@@ -239,9 +239,13 @@ def test_empty_image_handled(analyzer: ImageQualityAnalyzer) -> None:
 # --------------------------------------------------------------------------- #
 def test_constant_intensity_brightness(analyzer: ImageQualityAnalyzer) -> None:
     # Uniform gray 128 -> mean == median == 128/255, contrast == 0, std == 0.
+    # Foreground is unavailable on a near-uniform image (Otsu not meaningful),
+    # so overall status is "partial" (Q1-Q3 metrics still computed).
     image = Image.fromarray(np.full((200, 200), 128, dtype=np.uint8))
     result = analyzer.analyze(image)
-    assert result.status == "success"
+    assert result.status == "partial"
+    assert result.metric_statuses["foreground"] == "unavailable"
+    assert result.metric_statuses["blank"] == "unavailable"
     assert abs(result.mean_brightness - 128 / 255) < 1e-6
     assert abs(result.median_brightness - 128 / 255) < 1e-6
     assert result.contrast_score == 0.0
@@ -251,7 +255,8 @@ def test_constant_intensity_brightness(analyzer: ImageQualityAnalyzer) -> None:
 def test_uniform_image_near_zero_blur_and_range(analyzer: ImageQualityAnalyzer) -> None:
     image = Image.fromarray(np.full((200, 200), 60, dtype=np.uint8))
     result = analyzer.analyze(image)
-    assert result.status == "success"
+    assert result.status == "partial"
+    assert result.metric_statuses["foreground"] == "unavailable"
     assert result.blur_score < 1e-6
     assert result.contrast_score == 0.0
 
@@ -309,7 +314,8 @@ def test_blur_score_nonnegative(analyzer: ImageQualityAnalyzer) -> None:
 def test_analysis_time_finite_and_nonnegative(analyzer: ImageQualityAnalyzer) -> None:
     image = Image.fromarray(np.zeros((100, 100), dtype=np.uint8))
     result = analyzer.analyze(image)
-    assert result.status == "success"
+    assert result.status == "partial"
+    assert result.metric_statuses["foreground"] == "unavailable"
     assert result.analysis_duration_ms >= 0.0
     assert result.analysis_duration_ms == result.analysis_duration_ms  # not NaN
 
@@ -322,11 +328,14 @@ def test_disabled_metrics_are_skipped_not_zero() -> None:
     analyzer = ImageQualityAnalyzer(config=cfg)
     image = Image.fromarray(np.full((100, 100), 128, dtype=np.uint8))
     result = analyzer.analyze(image)
-    assert result.status == "success"
+    # Q1-Q3 metrics (except resolution) are skipped; foreground runs by default
+    # but is unavailable on a near-uniform image -> overall "partial".
+    assert result.status == "partial"
     assert result.metric_statuses["resolution"] == "computed"
     assert result.metric_statuses["blur"] == "skipped"
     assert result.metric_statuses["contrast"] == "skipped"
     assert result.metric_statuses["brightness"] == "skipped"
+    assert result.metric_statuses["foreground"] == "unavailable"
     assert result.blur_score is None
     assert result.contrast_score is None
     assert result.mean_brightness is None
@@ -360,3 +369,249 @@ def test_metrics_rejects_non_grayscale() -> None:
         QualityMetrics.laplacian_variance(np.zeros((10, 10, 3), dtype=np.uint8))
     with pytest.raises(ValueError):
         QualityMetrics.histogram(np.zeros((10, 10, 3), dtype=np.uint8))
+
+
+# --------------------------------------------------------------------------- #
+# Q4: Foreground density and blank-page assessment
+# --------------------------------------------------------------------------- #
+def test_foreground_white_image(analyzer: ImageQualityAnalyzer) -> None:
+    """Fully white image: foreground unavailable (Otsu not meaningful)."""
+    image = Image.fromarray(np.full((200, 200), 255, dtype=np.uint8))
+    result = analyzer.analyze(image)
+    assert result.status == "partial"
+    assert result.metric_statuses["foreground"] == "unavailable"
+    assert result.metric_statuses["blank"] == "unavailable"
+    assert result.foreground_ratio is None
+    assert result.foreground_threshold is None
+    assert result.blank_status is None
+
+
+def test_foreground_dark_image(analyzer: ImageQualityAnalyzer) -> None:
+    """Fully dark image: foreground unavailable (Otsu not meaningful, std=0)."""
+    image = Image.fromarray(np.full((200, 200), 30, dtype=np.uint8))
+    result = analyzer.analyze(image)
+    assert result.status == "partial"
+    assert result.metric_statuses["foreground"] == "unavailable"
+    assert result.metric_statuses["blank"] == "unavailable"
+    assert result.foreground_ratio is None
+    assert result.foreground_threshold is None
+    assert result.blank_status is None
+
+
+def test_foreground_handwritten_line(analyzer: ImageQualityAnalyzer) -> None:
+    """White page with a dark handwritten-style line: measurable foreground."""
+    arr = np.full((200, 400), 255, dtype=np.uint8)
+    arr[90:110, 50:350] = 50  # thick dark "line"
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["foreground"] == "computed"
+    assert result.foreground_ratio is not None
+    assert result.foreground_ratio > 0.01  # detectable content
+    assert result.blank_status == "likely_non_blank"
+
+
+def test_foreground_small_equation(analyzer: ImageQualityAnalyzer) -> None:
+    """Small mathematical symbol on white page: not misclassified as blank."""
+    arr = np.full((200, 200), 255, dtype=np.uint8)
+    # Small isolated dark cluster (e.g. a minus sign or small symbol)
+    arr[95:105, 95:105] = 40
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.blank_status in ("likely_non_blank", "uncertain")
+    # Must NOT be likely_blank (conservative: sparse content is not blank)
+    assert result.blank_status != "likely_blank"
+
+
+def test_foreground_low_contrast_strokes(analyzer: ImageQualityAnalyzer) -> None:
+    """Thin, low-contrast strokes: foreground detectable but low contrast."""
+    arr = np.full((200, 200), 240, dtype=np.uint8)
+    arr[90:110, :] = 200  # faint gray line
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["foreground"] == "computed"
+    assert result.foreground_ratio is not None
+    assert result.contrast_score is not None
+    assert result.contrast_score < 0.3  # low contrast
+
+
+def test_foreground_ruled_page(analyzer: ImageQualityAnalyzer) -> None:
+    """Ruled but otherwise empty notebook page: lines are foreground, not blank."""
+    arr = np.full((200, 200), 255, dtype=np.uint8)
+    for y in range(20, 200, 20):
+        arr[y, :] = 100  # ruled lines
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["foreground"] == "computed"
+    assert result.foreground_ratio is not None
+    assert result.foreground_ratio > 0.0  # lines detected as foreground
+    assert result.blank_status != "likely_blank"  # ruled = content
+
+
+def test_foreground_blank_with_shadow(analyzer: ImageQualityAnalyzer) -> None:
+    """Blank page with synthetic shadow: illumination detects variation."""
+    arr = np.full((200, 200), 240, dtype=np.uint8)
+    arr[100:, 100:] = 100  # shadow on bottom-right quadrant (full tiles)
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+    assert result.illumination_score > 0.1  # shadow detected
+    assert result.blank_status != "likely_blank"  # shadow is not blank
+
+
+def test_foreground_noisy_blank(analyzer: ImageQualityAnalyzer) -> None:
+    """Noisy blank page: noise may raise foreground but blank still conservative."""
+    rng = np.random.default_rng(7)
+    arr = rng.integers(230, 256, (200, 200), dtype=np.uint8)
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status in ("success", "partial")
+    assert result.metric_statuses["foreground"] == "computed"
+    # Noisy blank must not be confidently likely_blank (safety property).
+    assert result.blank_status != "likely_blank"
+
+
+def test_foreground_dense_diagram(analyzer: ImageQualityAnalyzer) -> None:
+    """Dense writing or diagram: high foreground, likely_non_blank."""
+    arr = np.zeros((200, 200), dtype=np.uint8)
+    arr[40:160, 40:160] = 255  # white page with dark border + content
+    arr[60:140, 60:140] = 50   # dense dark region
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["foreground"] == "computed"
+    assert result.foreground_ratio is not None
+    assert result.foreground_ratio > 0.1
+    assert result.blank_status == "likely_non_blank"
+
+
+def test_foreground_disabled(analyzer: ImageQualityAnalyzer) -> None:
+    """Foreground disabled: metric is skipped, blank is unavailable."""
+    cfg = QualityConfig(foreground_enabled=False, blank_assessment_enabled=True)
+    analyzer_disabled = ImageQualityAnalyzer(config=cfg)
+    arr = np.full((200, 200), 128, dtype=np.uint8)
+    image = Image.fromarray(arr)
+    result = analyzer_disabled.analyze(image)
+    assert result.metric_statuses["foreground"] == "skipped"
+    assert result.metric_statuses["blank"] == "unavailable"
+    assert result.foreground_ratio is None
+    assert result.blank_status is None
+
+
+def test_foreground_threshold_override(analyzer: ImageQualityAnalyzer) -> None:
+    """Calibrated foreground threshold override is used and reported."""
+    cfg = QualityConfig(foreground_threshold=100)
+    analyzer_override = ImageQualityAnalyzer(config=cfg)
+    arr = np.full((100, 100), 150, dtype=np.uint8)
+    arr[40:60, 40:60] = 50  # small dark region
+    image = Image.fromarray(arr)
+    result = analyzer_override.analyze(image)
+    assert result.status == "success"
+    assert result.foreground_threshold == 100
+    assert result.foreground_ratio is not None
+
+
+# --------------------------------------------------------------------------- #
+# Q5: Regional illumination assessment
+# --------------------------------------------------------------------------- #
+def test_illumination_uniform_bright(analyzer: ImageQualityAnalyzer) -> None:
+    """Uniform bright background: very low illumination variation."""
+    image = Image.fromarray(np.full((200, 200), 240, dtype=np.uint8))
+    result = analyzer.analyze(image)
+    assert result.status in ("success", "partial")
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+    assert result.illumination_score < 0.05
+
+
+def test_illumination_uniform_dark(analyzer: ImageQualityAnalyzer) -> None:
+    """Uniform dark background: low spatial variation (not good exposure)."""
+    image = Image.fromarray(np.full((200, 200), 40, dtype=np.uint8))
+    result = analyzer.analyze(image)
+    assert result.status in ("success", "partial")
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+    assert result.illumination_score < 0.05
+
+
+def test_illumination_gradient(analyzer: ImageQualityAnalyzer) -> None:
+    """Horizontal brightness gradient: illumination score increases."""
+    arr = np.tile(np.linspace(0, 255, 200, dtype=np.uint8), (200, 1))
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+    assert result.illumination_score > 0.5  # strong gradient
+
+
+def test_illumination_localized_shadow(analyzer: ImageQualityAnalyzer) -> None:
+    """Localized artificial shadow: detectable illumination variation."""
+    arr = np.full((200, 200), 240, dtype=np.uint8)
+    arr[100:, 100:] = 80  # dark shadow on bottom-right quadrant (full tiles)
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+    assert result.illumination_score > 0.1
+
+
+def test_illumination_dense_drawing(analyzer: ImageQualityAnalyzer) -> None:
+    """Dense dark drawings on well-lit paper: possible false positive."""
+    arr = np.full((200, 200), 240, dtype=np.uint8)
+    arr[30:170, 30:170] = 60  # large dark drawing
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.status == "success"
+    assert result.metric_statuses["illumination"] == "computed"
+    assert result.illumination_score is not None
+
+
+def test_illumination_tiny_image(analyzer: ImageQualityAnalyzer) -> None:
+    """Tiny image: illumination unavailable (grid can't form)."""
+    image = Image.fromarray(np.full((3, 3), 200, dtype=np.uint8))
+    result = analyzer.analyze(image)
+    assert result.metric_statuses["illumination"] == "unavailable"
+    assert result.illumination_score is None
+
+
+def test_illumination_disabled(analyzer: ImageQualityAnalyzer) -> None:
+    """Illumination disabled: metric is skipped."""
+    cfg = QualityConfig(illumination_enabled=False)
+    analyzer_disabled = ImageQualityAnalyzer(config=cfg)
+    image = Image.fromarray(np.full((100, 100), 200, dtype=np.uint8))
+    result = analyzer_disabled.analyze(image)
+    assert result.metric_statuses["illumination"] == "skipped"
+    assert result.illumination_score is None
+
+
+# --------------------------------------------------------------------------- #
+# Q4/Q5: Blank status conservative behavior
+# --------------------------------------------------------------------------- #
+def test_blank_status_conservative_sparse_content(
+    analyzer: ImageQualityAnalyzer,
+) -> None:
+    """Sparse content must not be misclassified as likely_blank."""
+    arr = np.full((200, 200), 255, dtype=np.uint8)
+    arr[90:110, 90:110] = 40  # tiny dark spot (small equation fragment)
+    image = Image.fromarray(arr)
+    result = analyzer.analyze(image)
+    assert result.blank_status in ("likely_non_blank", "uncertain")
+    assert result.blank_status != "likely_blank"
+
+
+def test_blank_status_unavailable_when_foreground_disabled() -> None:
+    """Blank assessment unavailable when foreground is disabled."""
+    cfg = QualityConfig(foreground_enabled=False, blank_assessment_enabled=True)
+    analyzer_disabled = ImageQualityAnalyzer(config=cfg)
+    image = Image.fromarray(np.full((100, 100), 200, dtype=np.uint8))
+    result = analyzer_disabled.analyze(image)
+    assert result.metric_statuses["blank"] == "unavailable"
+    assert result.blank_status is None
+

@@ -5,9 +5,10 @@ the image quality analyzer. It is intentionally independent of pypdfium2,
 Pillow, and OpenCV so it can be constructed, serialized, and reused without
 coupling callers to any image library.
 
-Only Q1–Q3 metrics are enabled by default. Reserved fields for later milestones
-(Q5 illumination grid, Q8 advanced analysis) are present but inactive unless
-explicitly switched on.
+Q1–Q3 metrics (resolution, blur, contrast, brightness) are controlled through
+``enabled_metrics``. Q4 (foreground density / blank-page assessment) and Q5
+(regional illumination) metrics are controlled through dedicated boolean flags
+with documented, configurable thresholds.
 """
 
 from __future__ import annotations
@@ -34,8 +35,10 @@ class QualityConfig(BaseModel):
         Lower and upper histogram percentiles used for contrast. Both must lie
         in ``[0, 100]`` and ``high`` must be >= ``low``.
     illumination_grid_rows / illumination_grid_cols:
-        Reserved for Q5 (regional illumination). Positive integers, inactive
-        unless advanced analysis is enabled.
+        Grid dimensions for Q5 regional illumination estimation. Default 4x4.
+    illumination_background_percentile:
+        Percentile used to estimate local background brightness per tile.
+        Default 90 (suitable for the light-paper assumption).
     advanced_analysis_enabled:
         Whether optional advanced analyses (e.g. skew) are allowed. Disabled by
         default for Q1–Q3.
@@ -46,6 +49,32 @@ class QualityConfig(BaseModel):
     config_version:
         Explicit version string for reproducibility of results produced with
         this configuration.
+    foreground_enabled:
+        Whether Q4 foreground-density estimation is enabled.
+    blank_assessment_enabled:
+        Whether Q4 blank-page status assessment is enabled.
+    foreground_polarity:
+        Foreground polarity assumption. ``"dark_on_light"`` treats pixels at or
+        below the threshold as candidate foreground (dark ink on light paper).
+        ``"light_on_dark"`` treats pixels at or above the threshold as foreground.
+    foreground_threshold:
+        Optional calibrated Otsu threshold override (0-255). If unset, Otsu's
+        method is used automatically. Values must be integers in [0, 255].
+    illumination_enabled:
+        Whether Q5 regional illumination estimation is enabled.
+    blank_foreground_ratio_max:
+        Maximum foreground ratio for a page to be considered likely_blank.
+        Fraction of analysis pixels in [0, 1]. Default 0.005 (0.5%).
+    blank_contrast_max:
+        Maximum contrast score for likely_blank. Default 0.03.
+    blank_intensity_std_max:
+        Maximum intensity standard deviation for likely_blank. Default 3.0.
+    blank_blur_max:
+        Maximum Laplacian variance for likely_blank. Default 5.0.
+    blank_content_foreground_min:
+        Minimum foreground ratio suggesting actual content. Default 0.02.
+    blank_content_contrast_min:
+        Minimum contrast score suggesting actual content. Default 0.08.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -55,6 +84,9 @@ class QualityConfig(BaseModel):
     )
     _RESERVED_METRICS: ClassVar[frozenset[str]] = frozenset(
         {"foreground", "blank", "illumination", "skew"}
+    )
+    _VALID_POLARITIES: ClassVar[frozenset[str]] = frozenset(
+        {"dark_on_light", "light_on_dark"}
     )
 
     max_analysis_long_edge: int = Field(
@@ -74,10 +106,16 @@ class QualityConfig(BaseModel):
         description="Upper histogram percentile for contrast.",
     )
     illumination_grid_rows: int = Field(
-        4, ge=1, description="Reserved for Q5: illumination grid rows."
+        4, ge=1, description="Q5: illumination grid rows."
     )
     illumination_grid_cols: int = Field(
-        4, ge=1, description="Reserved for Q5: illumination grid columns."
+        4, ge=1, description="Q5: illumination grid columns."
+    )
+    illumination_background_percentile: float = Field(
+        90.0,
+        ge=0.0,
+        le=100.0,
+        description="Q5: percentile used for local background brightness estimation.",
     )
     advanced_analysis_enabled: bool = Field(
         False, description="Whether optional advanced analyses are enabled."
@@ -89,6 +127,67 @@ class QualityConfig(BaseModel):
     )
     config_version: str = Field(
         "1.0.0", description="Configuration version for reproducibility."
+    )
+    # Q4: foreground density
+    foreground_enabled: bool = Field(
+        True, description="Whether Q4 foreground-density estimation is enabled."
+    )
+    blank_assessment_enabled: bool = Field(
+        True, description="Whether Q4 blank-page status assessment is enabled."
+    )
+    foreground_polarity: str = Field(
+        "dark_on_light", description="Q4: foreground polarity assumption."
+    )
+    foreground_threshold: int | None = Field(
+        None,
+        ge=0,
+        le=255,
+        description="Q4: optional calibrated Otsu threshold override (0-255).",
+    )
+    # Q5: regional illumination
+    illumination_enabled: bool = Field(
+        True, description="Whether Q5 regional illumination estimation is enabled."
+    )
+    # Blank assessment thresholds (documented, configurable)
+    blank_foreground_ratio_max: float = Field(
+        0.005,
+        ge=0.0,
+        le=1.0,
+        description="Q4: max foreground ratio for likely_blank (fraction of pixels).",
+    )
+    blank_contrast_max: float = Field(
+        0.03,
+        ge=0.0,
+        le=1.0,
+        description="Q4: max contrast score for likely_blank.",
+    )
+    blank_intensity_std_max: float = Field(
+        3.0,
+        ge=0.0,
+        description="Q4: max intensity standard deviation for likely_blank.",
+    )
+    blank_blur_max: float = Field(
+        5.0,
+        ge=0.0,
+        description="Q4: max Laplacian variance for likely_blank.",
+    )
+    blank_illumination_max: float = Field(
+        0.03,
+        ge=0.0,
+        le=1.0,
+        description="Q4: max illumination score for likely_blank.",
+    )
+    blank_content_foreground_min: float = Field(
+        0.02,
+        ge=0.0,
+        le=1.0,
+        description="Q4: min foreground ratio suggesting actual content.",
+    )
+    blank_content_contrast_min: float = Field(
+        0.08,
+        ge=0.0,
+        le=1.0,
+        description="Q4: min contrast score suggesting actual content.",
     )
 
     @model_validator(mode="after")
@@ -139,3 +238,14 @@ class QualityConfig(BaseModel):
                     f"Threshold for '{key}' must be a number, got {type(val).__name__}."
                 )
         return value
+
+    @field_validator("foreground_polarity")
+    @classmethod
+    def _validate_polarity(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in cls._VALID_POLARITIES:
+            raise ValueError(
+                f"Invalid foreground polarity '{value}'. "
+                f"Allowed: {sorted(cls._VALID_POLARITIES)}"
+            )
+        return normalized

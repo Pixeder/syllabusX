@@ -121,13 +121,20 @@ class QualityResult(BaseModel):
         None, description="Normalized median intensity in [0, 1], or None."
     )
     foreground_ratio: float | None = Field(
-        None, description="Reserved for Q4: normalized foreground ratio."
+        None, description="Q4: normalized foreground ratio in [0, 1], or None."
+    )
+    foreground_threshold: int | None = Field(
+        None,
+        ge=0,
+        le=255,
+        description="Q4: Otsu or calibrated threshold used for foreground estimation.",
     )
     blank_status: str | None = Field(
-        None, description="Reserved for Q4: blank-page assessment."
+        None,
+        description="Q4: likely_blank / likely_non_blank / uncertain, or None.",
     )
     illumination_score: float | None = Field(
-        None, description="Reserved for Q5: regional illumination score."
+        None, description="Q5: regional illumination score in [0, 1], or None."
     )
     skew_angle_degrees: float | None = Field(
         None, description="Reserved for Q8: estimated skew angle."
@@ -198,6 +205,7 @@ class QualityResult(BaseModel):
         "mean_brightness",
         "median_brightness",
         "foreground_ratio",
+        "foreground_threshold",
         "illumination_score",
         "skew_angle_degrees",
         mode="after",

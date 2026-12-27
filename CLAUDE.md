@@ -658,6 +658,71 @@ tests/test_has_any_images PASSED                                                
 
 ---
 
+## Checkpoint 14 — Image Quality Analyzer Q4–Q7 (2026-12-26)
+
+### Work completed
+
+1. **Extended `src/document_processing/quality_analysis/config.py`** — Q4/Q5 configuration fields:
+   - `foreground_enabled`, `blank_assessment_enabled` (booleans, default True)
+   - `foreground_polarity` ("dark_on_light" / "light_on_dark", validated)
+   - `foreground_threshold` (optional calibrated Otsu override, 0-255)
+   - `illumination_enabled`, `illumination_background_percentile` (default 90)
+   - Blank-assessment thresholds: `blank_foreground_ratio_max` (0.005), `blank_contrast_max` (0.03), `blank_intensity_std_max` (3.0), `blank_blur_max` (5.0), `blank_illumination_max` (0.03), `blank_content_foreground_min` (0.02), `blank_content_contrast_min` (0.08)
+   - Updated `illumination_grid_rows`/`illumination_grid_cols` descriptions (now active for Q5)
+   - Validators for polarity, blank thresholds, foreground threshold range
+
+2. **Extended `src/document_processing/quality_analysis/result.py`** — Added `foreground_threshold: int | None` field with range validation. Updated docstrings for Q4/Q5 fields (no longer "reserved").
+
+3. **Extended `src/document_processing/quality_analysis/metrics.py`** — Q4/Q5 metric functions:
+   - `QualityMetrics.otsu_foreground_ratio()` — Otsu thresholding with polarity support, returns None for near-uniform images where Otsu is not meaningful
+   - `QualityMetrics.illumination_score()` — 4×4 grid, P90 background per tile, normalized range (max-min)/255 in [0,1], returns None for tiny images
+
+4. **Extended `src/document_processing/quality_analysis/analyzer.py`** — Q6 orchestration:
+   - Extended `analyze()` to run foreground (Q4), illumination (Q5), and blank-status (Q4) metrics after Q1-Q3
+   - Stage-level timing for: preparation, histogram, blur, contrast, brightness, foreground, illumination, blank
+   - Conservative blank-status tri-state: likely_blank / likely_non_blank / uncertain / unavailable
+   - Quality flags: potential_blur, low_contrast, dark_background, overexposed, uneven_illumination
+   - Blank requires foreground+contrast+std as prerequisites; returns unavailable if missing
+   - All existing Q1-Q3 behavior preserved
+
+5. **Created `tests/test_quality_analysis.py` Q4/Q5 tests** (53 total, up from 33):
+   - Q4: white image, dark image, handwritten line, small equation, low-contrast strokes, ruled page, blank with shadow, noisy blank, dense diagram, disabled foreground, threshold override
+   - Q5: uniform bright, uniform dark, gradient, localized shadow, dense drawing, tiny image, disabled illumination
+   - Blank status: conservative sparse content, unavailable when foreground disabled
+
+6. **Updated `benchmarks/run_quality_benchmark.py`** — Q1-Q7 benchmark comparing resolutions 500/750/1000/1280 px, stage-level timing, cold/warm metrics, decode separate.
+
+7. **Wrote `benchmarks/image_quality_benchmark.md`** — Full report with real measured results:
+   - 1000 px default: warm mean 12.08 ms, warm p95 15.83 ms, cold 12.02 ms
+   - Q4+Q5 overhead: ~3.90 ms (within 5-7 ms target)
+   - 0 failures, 0 partials across 20 pages at all resolutions
+   - Decode measured separately (~34.8 ms)
+   - Throughput ~83 pages/sec at 1000 px
+   - Limitations and deferred Q8 documented
+
+8. **Verified**: ruff lint clean (0 errors) on all new/modified files. All 71 tests pass (53 quality + 18 inspection). No regressions to inspection/rendering modules.
+
+### Files created
+
+- `benchmarks/image_quality_benchmark.md` (rewritten for Q1-Q7)
+- `benchmarks/run_quality_benchmark.py` (rewritten for Q1-Q7)
+
+### Files modified
+
+- `src/document_processing/quality_analysis/config.py` — Q4/Q5 config fields + validators
+- `src/document_processing/quality_analysis/result.py` — `foreground_threshold` field
+- `src/document_processing/quality_analysis/metrics.py` — `otsu_foreground_ratio`, `illumination_score`
+- `src/document_processing/quality_analysis/analyzer.py` — Q4/Q5 orchestration, stage timing, blank rules, quality flags
+- `tests/test_quality_analysis.py` — 20 new Q4/Q5 tests, 4 updated Q1-Q3 tests for new partial-status behavior
+- `CLAUDE.md` — this Checkpoint 14 entry.
+
+### Pending
+
+- Stop after Q4–Q7 per the brief; wait for user review before proceeding to Q8 (skew detection) or preprocessing/YOLO/OCR.
+- Commit changes (only when the user asks).
+
+---
+
 Each new conversation should append a new "Checkpoint N" section above, describing:
 
 - What was worked on
